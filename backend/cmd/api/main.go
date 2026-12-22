@@ -12,6 +12,7 @@ import (
 
 	"ecoledger/backend/internal/advisor"
 	"ecoledger/backend/internal/api"
+	"ecoledger/backend/internal/cloudops"
 	"ecoledger/backend/internal/store"
 
 	"github.com/gin-gonic/gin"
@@ -100,6 +101,13 @@ func main() {
 		log.Printf("advisor: Amazon Bedrock enabled (model %s, region %s)", srv.Advisor.ModelID, srv.Advisor.Region)
 	} else {
 		log.Printf("advisor: Amazon Bedrock not configured; using local snapshot briefing")
+	}
+	srv.Ops = cloudops.NewFromEnv(ctx)
+	if srv.Ops.Enabled() {
+		log.Printf("cloudops: optional AWS integrations active (region %s, s3_bucket %q, sns_topic %q, metrics_namespace %q)",
+			srv.Ops.Region, srv.Ops.Bucket, srv.Ops.Topic, srv.Ops.NS)
+	} else {
+		log.Printf("cloudops: S3/SNS/CloudWatch disabled (optional env vars not set)")
 	}
 	srv.RegisterRoutes(r)
 

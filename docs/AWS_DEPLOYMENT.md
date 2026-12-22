@@ -55,12 +55,32 @@ Attach this permissions policy (narrow the resource ARNs to the single model for
         "arn:aws:bedrock:*::foundation-model/*",
         "arn:aws:bedrock:*:*:inference-profile/*"
       ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject"],
+      "Resource": "arn:aws:s3:::YOUR_AUDIT_BUCKET/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["sns:Publish"],
+      "Resource": "arn:aws:sns:YOUR_REGION:YOUR_ACCOUNT_ID:YOUR_TOPIC_NAME"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["cloudwatch:PutMetricData"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "cloudwatch:namespace": "EcoLedger" }
+      }
     }
   ]
 }
 ```
 
-> If `BEDROCK_MODEL_ID` is not set, or the call fails, the advisor automatically returns a deterministic local briefing built from the latest run — the demo still works.
+Replace the S3/SNS ARNs if you enable the optional integrations below; delete statements for services you don't use. If you don't want to edit the role later, keep all four statements now.
+
+> If `BEDROCK_MODEL_ID` is not set, or the call fails, the advisor automatically returns a deterministic local briefing built from the latest run — the demo still works. The S3/SNS/CloudWatch integrations are also optional and no-op when their env vars are unset.
 
 ## 2. Create the RDS for PostgreSQL database
 
@@ -101,6 +121,10 @@ Migrations run automatically when the API starts; no manual schema step is neede
 | `COOKIE_SECURE` | `true` (App Runner terminates HTTPS) |
 | `DEFAULT_USER_EMAIL` | your demo login email (optional; defaults to `demo@ecoledger.local`) |
 | `DEFAULT_USER_PASSWORD` | a strong demo password (optional; change from default) |
+| `AUDIT_S3_BUCKET` | optional — bucket name for the S3 audit archive (see below) |
+| `AUDIT_S3_PREFIX` | optional — key prefix inside the bucket, e.g. `ecoledger` |
+| `SNS_TOPIC_ARN` | optional — SNS topic for anomaly/conservation alerts |
+| `CLOUDWATCH_METRICS_NAMESPACE` | optional — e.g. `EcoLedger` to publish custom run metrics |
 
    - **Security → Instance role:** select the IAM role from step 1 so the container can call Bedrock.
    - **Networking:** skip the VPC connector if RDS is publicly accessible; otherwise attach the connector from step 2.
@@ -131,13 +155,46 @@ docker run --rm -p 8080:8080 -e DATABASE_URL="postgres://ecoledger:ecoledger_dev
 # open http://localhost:8080
 ```
 
+## Optional low-effort AWS integrations (already wired in the app)
+
+These three were added as low-risk, optional integrations. Leave their env vars unset and the app behaves exactly as before.
+
+### S3 audit archive (`AUDIT_S3_BUCKET`)
+
+1. Create an S3 bucket (Block Public Access on, encryption on). Optionally enable **Object Lock** at creation time for a WORM-style audit trail.
+2. Add env vars `AUDIT_S3_BUCKET=<bucket>` and optionally `AUDIT_S3_PREFIX=ecoledger` to App Runner.
+3. What gets written (best-effort; failures only log a warning):
+   - Raw CSV uploads: `<prefix>/uploads/batches/<timestamp>-<filename>` and `<prefix>/uploads/readings/...`
+   - Completed run manifest: `<prefix>/runs/run-000001.json` containing run ID, range, hash chain links, conservation result, totals, and batch footprints.
+4. Ensure the App Runner instance role has `s3:PutObject` on `arn:aws:s3:::<bucket>/*`.
+
+### SNS alerts (`SNS_TOPIC_ARN`)
+
+1. Create a **Standard** SNS topic, e.g. `ecoledger-alerts`, and add an email subscription (confirm the email).
+2. Set `SNS_TOPIC_ARN=arn:aws:sns:<region>:<account>:ecoledger-alerts` on App Runner.
+3. An alert is published after a run when conservation fails or at least one **high-severity** anomaly is found. Message includes run ID, range, counts, totals, and run hash.
+4. Ensure the instance role has `sns:Publish` on the topic ARN.
+
+### CloudWatch custom metrics (`CLOUDWATCH_METRICS_NAMESPACE`)
+
+1. Set `CLOUDWATCH_METRICS_NAMESPACE=EcoLedger` on App Runner.
+2. Each completed run publishes metrics under namespace `EcoLedger`: `RunCompleted`, `BatchesComputed`, `AnomaliesFound`, `HighSeverityAnomalies`, `Recommendations`, `ConservationPassed`, `TotalEnergyKWh`, `TotalWaterL`, `TotalCO2eKg`.
+3. View them in **CloudWatch → Metrics → EcoLedger**. Optional demo alarm: `HighSeverityAnomalies > 0` or `ConservationPassed < 1`.
+4. App Runner already streams container stdout/stderr to **CloudWatch Logs**; startup logs show `advisor: Amazon Bedrock enabled...` and `cloudops: optional AWS integrations active...`.
+5. Ensure the instance role has `cloudwatch:PutMetricData` (scoped to namespace `EcoLedger`).
+
+> All three integrations use the standard `AWS_REGION` and the App Runner instance role; `BEDROCK_REGION` only affects the advisor client. When testing locally, leave these env vars unset to keep the app fully offline.
+
 ## After deployment checklist
 
 - [ ] `GET https://<service-url>/health` returns `{"status":"ok","service":"ecoledger-api"}`.
 - [ ] Sign in with the demo account (change `DEFAULT_USER_PASSWORD` before sharing the URL).
 - [ ] Upload `data/sample/batches.csv` and `data/sample/readings.csv`, select **Run Calculation**.
 - [ ] Open **AI Insights → Ask the Ledger**, ask a question, and confirm the response badge says **Amazon Bedrock** (not "Local deterministic summary").
-- [ ] Verify CloudWatch Logs show `advisor: Amazon Bedrock enabled (...)` at startup.
+- [ ] Optional S3: confirm objects under `uploads/` and `runs/run-000001.json` appear in the bucket.
+- [ ] Optional SNS: confirm an alert email arrives after a run with high-severity anomalies.
+- [ ] Optional CloudWatch: confirm `EcoLedger` metrics appear under CloudWatch → Metrics.
+- [ ] Verify CloudWatch Logs show `advisor: Amazon Bedrock enabled (...)` and `cloudops: optional AWS integrations active (...)` at startup.
 
 ## Cost notes (demo/hackathon)
 

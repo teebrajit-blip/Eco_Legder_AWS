@@ -2,7 +2,7 @@
 
 EcoLedger AWS is a demo application for factory-level energy, water, and carbon accounting by production batch. It imports batch schedules and 15-minute meter readings, validates and normalizes them, allocates shared consumption, calculates batch footprints, detects statistical outliers, and suggests lower-carbon start times. Results are saved by calculation run and can be inspected through a React dashboard or exported as CSV. An optional **Amazon Bedrock** advisor answers questions about the latest run in natural language.
 
-The app deploys with a minimal AWS stack: **Amazon Bedrock** (AI advisor), **Amazon RDS for PostgreSQL** (database), and **AWS App Runner** (single container serving the API and frontend). See [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) for step-by-step deployment.
+The app deploys with a minimal AWS stack: **Amazon Bedrock** (AI advisor), **Amazon RDS for PostgreSQL** (database), and **AWS App Runner** (single container serving the API and frontend), with optional low-effort integrations for **Amazon S3** (audit archive), **Amazon SNS** (alerts), and **CloudWatch** custom metrics. See [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) for step-by-step deployment.
 
 > **Scope:** This repository is a single-factory demonstration, not a production-ready multi-tenant accounting service. Emission factors and hourly grid multipliers are illustrative. Scheduling is advisory and does not control equipment.
 
@@ -258,6 +258,10 @@ All `/api` endpoints below require a valid session unless marked public. Authent
 | `BEDROCK_MODEL_ID` | API | unset (local summary only) | Bedrock model or inference-profile ID, e.g. `amazon.nova-lite-v1:0` |
 | `BEDROCK_REGION` | API | AWS default region | Region for the Bedrock client when it differs from the database region |
 | `WEB_DIST` | API | unset | Directory of a built React bundle to serve from the same origin (set to `/app/web` in the root `Dockerfile`) |
+| `AUDIT_S3_BUCKET` | API | unset (disabled) | Optional S3 bucket for raw CSV upload archive and run manifests |
+| `AUDIT_S3_PREFIX` | API | unset | Optional key prefix inside `AUDIT_S3_BUCKET` |
+| `SNS_TOPIC_ARN` | API | unset (disabled) | Optional SNS topic for high-severity anomaly / conservation alerts |
+| `CLOUDWATCH_METRICS_NAMESPACE` | API | unset (disabled) | Optional CloudWatch namespace (e.g. `EcoLedger`) for custom run metrics |
 
 ## Development and tests
 

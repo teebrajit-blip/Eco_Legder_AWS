@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"ecoledger/backend/internal/allocation"
 	"ecoledger/backend/internal/analytics"
 	"ecoledger/backend/internal/auth"
+	"ecoledger/backend/internal/cloudops"
 	"ecoledger/backend/internal/footprint"
 	"ecoledger/backend/internal/ingest"
 	"ecoledger/backend/internal/ledger"
@@ -39,6 +42,7 @@ type Server struct {
 	Store        *store.Store
 	Auth         AuthStore
 	Advisor      *advisor.Advisor
+	Ops          *cloudops.Ops
 	CookieSecure bool
 }
 
@@ -250,14 +254,19 @@ func (s *Server) handleMe(c *gin.Context) {
 }
 
 func (s *Server) handleIngestBatches(c *gin.Context) {
-	file, _, err := c.Request.FormFile("file")
+	file, header, err := c.Request.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing multipart file"})
 		return
 	}
 	defer file.Close()
 
-	raw, err := ingest.ParseBatchesCSV(file)
+	data, err := io.ReadAll(file)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not read upload"})
+		return
+	}
+	raw, err := ingest.ParseBatchesCSV(bytes.NewReader(data))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -280,6 +289,7 @@ func (s *Server) handleIngestBatches(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	s.archiveUpload(ctx, "batches", header.Filename, data)
 
 	c.JSON(http.StatusOK, gin.H{
 		"parsed_rows":      len(raw),
@@ -291,14 +301,19 @@ func (s *Server) handleIngestBatches(c *gin.Context) {
 }
 
 func (s *Server) handleIngestReadings(c *gin.Context) {
-	file, _, err := c.Request.FormFile("file")
+	file, header, err := c.Request.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing multipart file"})
 		return
 	}
 	defer file.Close()
 
-	raw, err := ingest.ParseReadingsCSV(file)
+	data, err := io.ReadAll(file)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not read upload"})
+		return
+	}
+	raw, err := ingest.ParseReadingsCSV(bytes.NewReader(data))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -316,6 +331,7 @@ func (s *Server) handleIngestReadings(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	s.archiveUpload(ctx, "readings", header.Filename, data)
 
 	c.JSON(http.StatusOK, gin.H{
 		"parsed_rows":       len(raw),
@@ -599,6 +615,8 @@ func (s *Server) handleCreateRun(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	s.recordRunCloudOps(ctx, runID, methodVer, from, to, prevHash, runHash,
+		allocOut.Conservation, footprints, anaRes.Anomalies, recs)
 
 	c.JSON(http.StatusOK, gin.H{
 		"run_id":           runID,
@@ -699,16 +717,16 @@ func (s *Server) handleSummary(c *gin.Context) {
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM recommendations WHERE run_id = $1`, runID).Scan(&recCount)
 
 	c.JSON(http.StatusOK, gin.H{
-		"has_run":            true,
-		"run_id":             runID,
-		"batch_count":        batchCount,
-		"total_energy_kwh":   totalE,
-		"total_water_l":      totalW,
-		"total_gas_m3":       totalG,
-		"total_co2e_kg":      totalC,
-		"total_units":        totalUnits,
-		"avg_measured_share": avgMeasured,
-		"anomaly_count":      anomalyCount,
+		"has_run":              true,
+		"run_id":               runID,
+		"batch_count":          batchCount,
+		"total_energy_kwh":     totalE,
+		"total_water_l":        totalW,
+		"total_gas_m3":         totalG,
+		"total_co2e_kg":        totalC,
+		"total_units":          totalUnits,
+		"avg_measured_share":   avgMeasured,
+		"anomaly_count":        anomalyCount,
 		"recommendation_count": recCount,
 	})
 }
