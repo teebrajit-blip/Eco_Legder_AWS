@@ -37,14 +37,15 @@ type Recommendation struct {
 }
 
 type WhatIfResult struct {
-	BatchID      int     `json:"batch_id"`
-	CurrentStart string  `json:"current_start"`
-	ProposedStart string `json:"proposed_start"`
-	CurrentCO2e  float64 `json:"current_co2e_kg"`
-	ProposedCO2e float64 `json:"proposed_co2e_kg"`
-	SavingCO2e   float64 `json:"saving_co2e_kg"`
-	SavingPct    float64 `json:"saving_pct"`
-	Conflict     bool    `json:"conflict"`
+	BatchID       int     `json:"batch_id"`
+	CurrentStart  string  `json:"current_start"`
+	ProposedStart string  `json:"proposed_start"`
+	CurrentCO2e   float64 `json:"current_co2e_kg"`
+	ProposedCO2e  float64 `json:"proposed_co2e_kg"`
+	SavingCO2e    float64 `json:"saving_co2e_kg"`
+	SavingPct     float64 `json:"saving_pct"`
+	Conflict      bool    `json:"conflict"`
+	OutsideWindow bool    `json:"outside_window"`
 }
 
 // ComputeCO2eForStart computes electric CO2e for shifting a batch to proposedStart
@@ -150,6 +151,14 @@ func Recommend(
 			SavingLow:      math.Round(low*10000) / 10000,
 			SavingHigh:     math.Round(high*10000) / 10000,
 			Note:           fmt.Sprintf("Shift to %s UTC (lower grid intensity window, illustrative profile)", bestStart.UTC().Format("15:04")),
+		})
+		// Reserve the recommended slot so later batches on the same machine do not
+		// get recommended into an overlapping time.
+		bookings = append(bookings, Booking{
+			BatchID:   b.BatchID,
+			MachineID: b.MachineID,
+			Start:     bestStart,
+			End:       bestStart.Add(dur),
 		})
 	}
 	return recs

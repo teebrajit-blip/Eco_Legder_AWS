@@ -42,6 +42,13 @@ func New(pool *pgxpool.Pool) *Store {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
+	if _, err := s.Pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			filename TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
 	entries, err := migrations.FS.ReadDir(".")
 	if err != nil {
 		return fmt.Errorf("read migrations: %w", err)
@@ -54,12 +61,32 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	sort.Strings(files)
 	for _, f := range files {
+		var applied bool
+		if err := s.Pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, f).Scan(&applied); err != nil {
+			return fmt.Errorf("check migration %s: %w", f, err)
+		}
+		if applied {
+			continue
+		}
 		sqlBytes, err := migrations.FS.ReadFile(f)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", f, err)
 		}
-		if _, err := s.Pool.Exec(ctx, string(sqlBytes)); err != nil {
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin migration %s: %w", f, err)
+		}
+		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
+			_ = tx.Rollback(ctx)
 			return fmt.Errorf("exec %s: %w", f, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1)`, f); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: %w", f, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit migration %s: %w", f, err)
 		}
 	}
 	return nil
@@ -240,9 +267,20 @@ func (s *Store) LoadProducts(ctx context.Context) (map[string]int, error) {
 }
 
 func (s *Store) UpsertReadings(ctx context.Context, readings []validate.CleanReading) (int, error) {
-	if len(readings) == 0 {
+	return s.UpsertReadingsWithFlags(ctx, readings, nil)
+}
+
+// UpsertReadingsWithFlags upserts readings and inserts their quality flags in one transaction.
+func (s *Store) UpsertReadingsWithFlags(ctx context.Context, readings []validate.CleanReading, flags []validate.QualityFlag) (int, error) {
+	if len(readings) == 0 && len(flags) == 0 {
 		return 0, nil
 	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
 	batch := &pgx.Batch{}
 	for _, r := range readings {
 		batch.Queue(`
@@ -252,18 +290,37 @@ func (s *Store) UpsertReadings(ctx context.Context, readings []validate.CleanRea
 			DO UPDATE SET value = EXCLUDED.value, unit = EXCLUDED.unit, quality = EXCLUDED.quality`,
 			r.FactoryID, r.MachineID, r.Resource, r.TS, r.Value, r.Unit, r.Quality)
 	}
-	br := s.Pool.SendBatch(ctx, batch)
-	defer br.Close()
-	for range readings {
+	for _, f := range flags {
+		batch.Queue(`
+			INSERT INTO data_quality_flags (factory_id, machine_id, ts, kind, detail)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING`,
+			f.FactoryID, f.MachineID, f.TS, f.Kind, f.Detail)
+	}
+	br := tx.SendBatch(ctx, batch)
+	for i := 0; i < len(readings)+len(flags); i++ {
 		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
 			return 0, err
 		}
+	}
+	if err := br.Close(); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
 	}
 	return len(readings), nil
 }
 
 func (s *Store) UpsertBatches(ctx context.Context, factoryID int, usages []validate.CleanBatchUsage) (int, error) {
-	if len(usages) == 0 {
+	return s.UpsertBatchesWithFlags(ctx, factoryID, usages, nil)
+}
+
+// UpsertBatchesWithFlags upserts batches/usages and inserts their quality flags in one transaction.
+// Existing machine-usage rows for each re-uploaded batch are replaced so stale usages do not linger.
+func (s *Store) UpsertBatchesWithFlags(ctx context.Context, factoryID int, usages []validate.CleanBatchUsage, flags []validate.QualityFlag) (int, error) {
+	if len(usages) == 0 && len(flags) == 0 {
 		return 0, nil
 	}
 	// Group by batch_code to compute batch start/end and take quantity from first row
@@ -318,6 +375,9 @@ func (s *Store) UpsertBatches(ctx context.Context, factoryID int, usages []valid
 		if err != nil {
 			return 0, err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM batch_machine_usage WHERE batch_id = $1`, batchID); err != nil {
+			return 0, err
+		}
 		for _, r := range g.rows {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO batch_machine_usage (batch_id, machine_id, start_ts, end_ts, weight)
@@ -329,6 +389,15 @@ func (s *Store) UpsertBatches(ctx context.Context, factoryID int, usages []valid
 			); err != nil {
 				return 0, err
 			}
+		}
+	}
+	for _, f := range flags {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO data_quality_flags (factory_id, machine_id, ts, kind, detail)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING`,
+			f.FactoryID, f.MachineID, f.TS, f.Kind, f.Detail); err != nil {
+			return 0, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -345,7 +414,8 @@ func (s *Store) InsertQualityFlags(ctx context.Context, flags []validate.Quality
 	for _, f := range flags {
 		batch.Queue(`
 			INSERT INTO data_quality_flags (factory_id, machine_id, ts, kind, detail)
-			VALUES ($1, $2, $3, $4, $5)`,
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING`,
 			f.FactoryID, f.MachineID, f.TS, f.Kind, f.Detail)
 	}
 	br := s.Pool.SendBatch(ctx, batch)

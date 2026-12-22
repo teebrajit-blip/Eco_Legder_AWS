@@ -3,6 +3,7 @@ package allocation
 import (
 	"fmt"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -82,6 +83,13 @@ func Run(
 
 	resources := []string{"electricity", "water", "gas"}
 
+	// Deterministic machine iteration order (map iteration is randomized in Go).
+	machineIDs := make([]int, 0, len(machines))
+	for id := range machines {
+		machineIDs = append(machineIDs, id)
+	}
+	sort.Ints(machineIDs)
+
 	for sliceStart := rangeStart.UTC(); sliceStart.Before(rangeEnd.UTC()); sliceStart = sliceStart.Add(SliceDuration) {
 		sliceEnd := sliceStart.Add(SliceDuration)
 
@@ -107,7 +115,8 @@ func Run(
 			meteredMachineIDs := map[int]bool{}
 
 			// Level 1: metered machines (direct measurement)
-			for _, m := range machines {
+			for _, mID := range machineIDs {
+				m := machines[mID]
 				isMetered := (res == "electricity" && m.HasEnergyMeter) || (res == "water" && m.HasWaterMeter)
 				if !isMetered {
 					continue

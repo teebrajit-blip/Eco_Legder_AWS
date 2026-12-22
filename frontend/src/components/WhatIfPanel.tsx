@@ -35,7 +35,9 @@ export const WhatIfPanel: React.FC<WhatIfPanelProps> = ({ recommendation }) => {
   const winStart = new Date(recommendation.window_start).getTime();
   const winEnd = new Date(recommendation.window_end).getTime();
   const curStart = new Date(recommendation.current_start).getTime();
-  const maxSteps = Math.max(1, Math.floor((winEnd - winStart) / (30 * 60 * 1000)) - 6);
+  const curEnd = new Date(recommendation.current_end).getTime();
+  const durationMs = Math.max(0, curEnd - curStart);
+  const maxSteps = Math.max(0, Math.floor((winEnd - winStart - durationMs) / (30 * 60 * 1000)));
   const proposedMs = winStart + offsetSteps * 30 * 60 * 1000;
   const proposedISO = new Date(proposedMs).toISOString();
 
@@ -94,6 +96,13 @@ export const WhatIfPanel: React.FC<WhatIfPanelProps> = ({ recommendation }) => {
         <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           Machine is already booked at this proposed start time.
+        </div>
+      )}
+
+      {result?.outside_window && (
+        <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-800">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          Proposed start is outside the batch's allowed scheduling window.
         </div>
       )}
     </div>

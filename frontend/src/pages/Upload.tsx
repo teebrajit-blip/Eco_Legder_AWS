@@ -31,7 +31,7 @@ export const Upload: React.FC = () => {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Data Ingestion & Validation</h1>
         <p className="text-sm text-slate-500">
-          Upload <code className="rounded bg-slate-100 px-1">batches.csv</code> and <code className="rounded bg-slate-100 px-1">readings.csv</code>. Ingestion is idempotent; issues are logged to <code className="rounded bg-slate-100 px-1">data_quality_flags</code>.
+          Upload <code className="rounded bg-slate-100 px-1">batches.csv</code> and <code className="rounded bg-slate-100 px-1">readings.csv</code>. Re-uploads upsert rows without duplicating identical quality flags; issues are logged to <code className="rounded bg-slate-100 px-1">data_quality_flags</code>.
         </p>
       </div>
 
@@ -47,6 +47,7 @@ export const Upload: React.FC = () => {
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) uploadBatches.mutate(f);
+              e.target.value = '';
             }}
           />
           {uploadBatches.isPending && <span className="mt-3 text-xs font-medium text-emerald-700">Uploading & validating...</span>}
@@ -71,6 +72,7 @@ export const Upload: React.FC = () => {
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) uploadReadings.mutate(f);
+              e.target.value = '';
             }}
           />
           {uploadReadings.isPending && <span className="mt-3 text-xs font-medium text-sky-700">Uploading & validating...</span>}

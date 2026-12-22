@@ -5,9 +5,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"ecoledger/backend/internal/advisor"
 	"ecoledger/backend/internal/api"
 	"ecoledger/backend/internal/store"
 
@@ -92,7 +95,33 @@ func main() {
 
 	srv := api.NewServer(st)
 	srv.CookieSecure = cookieSecure
+	srv.Advisor = advisor.NewFromEnv(ctx)
+	if srv.Advisor.Enabled() {
+		log.Printf("advisor: Amazon Bedrock enabled (model %s, region %s)", srv.Advisor.ModelID, srv.Advisor.Region)
+	} else {
+		log.Printf("advisor: Amazon Bedrock not configured; using local snapshot briefing")
+	}
 	srv.RegisterRoutes(r)
+
+	// When WEB_DIST is set (single-container deployment), serve the built React SPA
+	// from the same origin as the API so session cookies work without CORS.
+	if webDist := strings.TrimSpace(os.Getenv("WEB_DIST")); webDist != "" {
+		indexPath := filepath.Join(webDist, "index.html")
+		r.NoRoute(func(c *gin.Context) {
+			reqPath := c.Request.URL.Path
+			if strings.HasPrefix(reqPath, "/api/") || reqPath == "/api" || reqPath == "/health" {
+				c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+				return
+			}
+			rel := strings.TrimPrefix(path.Clean("/"+reqPath), "/")
+			filePath := filepath.Join(webDist, filepath.FromSlash(rel))
+			if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
+				c.File(filePath)
+				return
+			}
+			c.File(indexPath)
+		})
+	}
 
 	log.Printf("EcoLedger API listening on :%s", port)
 	if err := r.Run(":" + port); err != nil {

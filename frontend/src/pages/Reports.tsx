@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, Printer } from 'lucide-react';
 import { api } from '../api/client';
 
 export const Reports: React.FC = () => {
+  const [exportError, setExportError] = useState<string | null>(null);
   const summary = useQuery({ queryKey: ['summary'], queryFn: api.getSummary });
   const latestRun = useQuery({ queryKey: ['latestRun'], queryFn: api.getLatestRun });
   const batches = useQuery({ queryKey: ['batches'], queryFn: () => api.getBatches() });
@@ -20,7 +21,14 @@ export const Reports: React.FC = () => {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={() => api.downloadCsv(api.summaryReportCsvUrl(), 'ecoledger_summary.csv')}
+            onClick={async () => {
+              setExportError(null);
+              try {
+                await api.downloadCsv(api.summaryReportCsvUrl(), 'ecoledger_summary.csv');
+              } catch (err) {
+                setExportError((err as Error).message || 'Export failed');
+              }
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
             <Download className="h-4 w-4" /> Export Period CSV
@@ -33,6 +41,10 @@ export const Reports: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div className="no-print rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{exportError}</div>
+      )}
 
       <div className="print-card rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="border-b border-slate-200 pb-4">
@@ -73,7 +85,7 @@ export const Reports: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {(batches.data || []).slice(0, 30).map((b) => (
+            {(batches.data || []).map((b) => (
               <tr key={b.id}>
                 <td className="px-3 py-1.5 font-mono font-semibold">{b.batch_code}</td>
                 <td className="px-3 py-1.5">{b.product_code}</td>

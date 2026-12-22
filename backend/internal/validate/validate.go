@@ -381,6 +381,33 @@ func ValidateBatches(
 			})
 			continue
 		}
+		if r.Flexible {
+			machID := mach.ID
+			ts := r.Start
+			if r.WindowStart == nil || r.WindowEnd == nil {
+				rejected++
+				flags = append(flags, QualityFlag{
+					FactoryID: factoryID,
+					MachineID: &machID,
+					TS:        &ts,
+					Kind:      "invalid_batch_window",
+					Detail:    fmt.Sprintf("Rejected flexible batch %s: window_start and window_end are required", r.BatchCode),
+				})
+				continue
+			}
+			if !r.WindowEnd.After(*r.WindowStart) || r.End.Sub(r.Start) > r.WindowEnd.Sub(*r.WindowStart) {
+				rejected++
+				flags = append(flags, QualityFlag{
+					FactoryID: factoryID,
+					MachineID: &machID,
+					TS:        &ts,
+					Kind:      "invalid_batch_window",
+					Detail: fmt.Sprintf("Rejected flexible batch %s: window [%s, %s] cannot contain batch duration %s",
+						r.BatchCode, r.WindowStart.Format(time.RFC3339), r.WindowEnd.Format(time.RFC3339), r.End.Sub(r.Start)),
+				})
+				continue
+			}
+		}
 		weight := r.Weight
 		if weight <= 0 {
 			weight = 1.0
@@ -411,16 +438,18 @@ func ValidateBatches(
 			return list[i].Start.Before(list[j].Start)
 		})
 		for i := 1; i < len(list); i++ {
-			if list[i].Start.Before(list[i-1].End) {
-				ts := list[i].Start
-				idCopy := machID
-				flags = append(flags, QualityFlag{
-					FactoryID: factoryID,
-					MachineID: &idCopy,
-					TS:        &ts,
-					Kind:      "batch_overlap_info",
-					Detail:    fmt.Sprintf("Batches %s and %s overlap on machine %s; energy will be split by weight", list[i-1].BatchCode, list[i].BatchCode, list[i].MachineCode),
-				})
+			for j := 0; j < i; j++ {
+				if list[i].Start.Before(list[j].End) {
+					ts := list[i].Start
+					idCopy := machID
+					flags = append(flags, QualityFlag{
+						FactoryID: factoryID,
+						MachineID: &idCopy,
+						TS:        &ts,
+						Kind:      "batch_overlap_info",
+						Detail:    fmt.Sprintf("Batches %s and %s overlap on machine %s; energy will be split by weight", list[j].BatchCode, list[i].BatchCode, list[i].MachineCode),
+					})
+				}
 			}
 		}
 	}

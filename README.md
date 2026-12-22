@@ -1,6 +1,8 @@
-# EcoLedger
+# EcoLedger AWS
 
-EcoLedger is a demo application for factory-level energy, water, and carbon accounting by production batch. It imports batch schedules and 15-minute meter readings, validates and normalizes them, allocates shared consumption, calculates batch footprints, detects statistical outliers, and suggests lower-carbon start times. Results are saved by calculation run and can be inspected through a React dashboard or exported as CSV.
+EcoLedger AWS is a demo application for factory-level energy, water, and carbon accounting by production batch. It imports batch schedules and 15-minute meter readings, validates and normalizes them, allocates shared consumption, calculates batch footprints, detects statistical outliers, and suggests lower-carbon start times. Results are saved by calculation run and can be inspected through a React dashboard or exported as CSV. An optional **Amazon Bedrock** advisor answers questions about the latest run in natural language.
+
+The app deploys with a minimal AWS stack: **Amazon Bedrock** (AI advisor), **Amazon RDS for PostgreSQL** (database), and **AWS App Runner** (single container serving the API and frontend). See [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) for step-by-step deployment.
 
 > **Scope:** This repository is a single-factory demonstration, not a production-ready multi-tenant accounting service. Emission factors and hourly grid multipliers are illustrative. Scheduling is advisory and does not control equipment.
 
@@ -68,7 +70,7 @@ flowchart TD
     G --> H["Save run and derived outputs\nin a PostgreSQL transaction"]
 ```
 
-The per-slice conservation tolerance is `1e-6`. Successful runs persist allocations, footprints, anomalies, and recommendations under a `run_id`. If conservation fails, the run is recorded with failed status and its derived outputs are not published. Each digest is SHA-256 and includes the previous completed run hash, method version, range, conservation status, and sorted batch energy/water/gas/CO₂e totals. It is **not** a cryptographic digest of every allocation slice, anomaly, recommendation, or database row.
+The per-slice conservation tolerance is `1e-6`. Calculation runs are serialized with a PostgreSQL advisory lock so concurrent requests cannot fork the hash chain. Successful runs persist allocations, footprints, anomalies, and recommendations under a `run_id`. If conservation fails, the run is recorded with failed status and its derived outputs are not published. Each digest is SHA-256 and includes the previous completed run hash, method version, range, conservation status, and sorted batch energy/water/gas/CO₂e totals. It is **not** a cryptographic digest of every allocation slice, anomaly, recommendation, or database row.
 
 ### Allocation and footprint rules
 
@@ -108,7 +110,7 @@ The seeded factors are `0.70 kgCO₂e/kWh` for electricity and `2.00 kgCO₂e/m�
 
 ## Data model
 
-Migrations in `backend/migrations/` are embedded in the API binary and executed at startup. The schema contains factory and reference data, uploaded inputs, and run-scoped outputs:
+Migrations in `backend/migrations/` are embedded in the API binary and executed at startup, tracked in a `schema_migrations` table so each file is applied once. The schema contains factory and reference data, uploaded inputs, and run-scoped outputs:
 
 ```mermaid
 erDiagram
@@ -131,7 +133,7 @@ erDiagram
     USERS ||--o{ SESSIONS : owns
 ```
 
-`001_schema.sql` defines the accounting tables, `002_seed_factors.sql` inserts the demo factory, machines, products, factors, and hourly multipliers, and `003_auth_sessions.sql` adds server-side sessions. `data_quality_flags` records validation issues. Raw rows are upserted by their database keys; calculation outputs are associated with a run rather than overwriting earlier run results.
+`001_schema.sql` defines the accounting tables, `002_seed_factors.sql` inserts the demo factory, machines, products, factors, and hourly multipliers, `003_auth_sessions.sql` adds server-side sessions, and `004_quality_flags_unique.sql` prevents duplicate quality flags on re-upload. `data_quality_flags` records validation issues. Raw rows are upserted by their database keys (and re-uploaded batches replace their machine-usage rows); calculation outputs are associated with a run rather than overwriting earlier run results.
 
 ## Repository layout
 
@@ -207,7 +209,7 @@ ts,machine_code,resource,value,unit
 
 The parser accepts RFC3339 timestamps and timestamps without a timezone in `YYYY-MM-DDTHH:MM:SS` or `YYYY-MM-DD HH:MM:SS` form. Supported unit conversions include Wh/MWh to kWh, m³/mL to L for water, and L to m³ for gas. Validation rejects unknown resources, units, machines/products, negative meter values, and invalid batch windows. It flags converted units, suspicious electricity readings, overlapping batches, duplicate readings, counter resets, and missing intervals. Missing gaps are linearly interpolated and marked estimated when the gap is greater than 15 minutes and no more than 24 hours; rejected rows are not upserted.
 
-Uploads upsert accepted input rows, while quality flags are appended. Re-uploading data can therefore add additional flag records.
+Uploads atomically upsert accepted input rows together with their quality flags. Identical quality flags are deduplicated, while genuinely new flags from a changed upload are still recorded.
 
 ## API
 
@@ -236,6 +238,8 @@ All `/api` endpoints below require a valid session unless marked public. Authent
 | `GET` | `/api/recommendations` | Session | Latest-run proposed shifts |
 | `POST` | `/api/whatif` | Session | Compare a proposed batch start and check conflict |
 | `GET` | `/api/factors` | Session | Factors and hourly grid profile |
+| `GET` | `/api/products` | Session | Available products for ledger filtering |
+| `POST` | `/api/advisor` | Session | Ask the Bedrock sustainability advisor about the latest run (falls back to a local briefing) |
 | `GET` | `/api/reports/batch/:id.csv` | Session | Export one batch |
 | `GET` | `/api/reports/summary.csv` | Session | Export the latest run's batches |
 
@@ -250,7 +254,10 @@ All `/api` endpoints below require a valid session unless marked public. Authent
 | `DEFAULT_USER_EMAIL` | API | `demo@ecoledger.local` | Email for the startup demo account |
 | `DEFAULT_USER_PASSWORD` | API | `ecoledger2026` | Password for the startup demo account |
 | `API_PORT` | Compose | `8080` | Host port mapped to the API container and used by the web service |
-| `VITE_API_URL` | Frontend | `http://localhost:8080` | API base URL |
+| `VITE_API_URL` | Frontend | `''` (same origin; Vite proxies `/api` in dev) | API base URL |
+| `BEDROCK_MODEL_ID` | API | unset (local summary only) | Bedrock model or inference-profile ID, e.g. `amazon.nova-lite-v1:0` |
+| `BEDROCK_REGION` | API | AWS default region | Region for the Bedrock client when it differs from the database region |
+| `WEB_DIST` | API | unset | Directory of a built React bundle to serve from the same origin (set to `/app/web` in the root `Dockerfile`) |
 
 ## Development and tests
 

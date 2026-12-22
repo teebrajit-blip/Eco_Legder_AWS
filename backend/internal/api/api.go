@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"ecoledger/backend/internal/advisor"
 	"ecoledger/backend/internal/allocation"
 	"ecoledger/backend/internal/analytics"
 	"ecoledger/backend/internal/auth"
@@ -37,6 +38,7 @@ type AuthStore interface {
 type Server struct {
 	Store        *store.Store
 	Auth         AuthStore
+	Advisor      *advisor.Advisor
 	CookieSecure bool
 }
 
@@ -81,6 +83,8 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			authed.GET("/recommendations", s.handleRecommendations)
 			authed.POST("/whatif", s.handleWhatIf)
 			authed.GET("/factors", s.handleFactors)
+			authed.GET("/products", s.handleProducts)
+			authed.POST("/advisor", s.handleAdvisor)
 			authed.GET("/reports/batch/:id.csv", s.handleBatchReportCSV)
 			authed.GET("/reports/summary.csv", s.handleSummaryReportCSV)
 		}
@@ -271,12 +275,8 @@ func (s *Server) handleIngestBatches(c *gin.Context) {
 	}
 
 	clean, flags, rejected := validate.ValidateBatches(1, raw, products, machines)
-	upserted, err := s.Store.UpsertBatches(ctx, 1, clean)
+	upserted, err := s.Store.UpsertBatchesWithFlags(ctx, 1, clean, flags)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if err := s.Store.InsertQualityFlags(ctx, flags); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -311,12 +311,8 @@ func (s *Server) handleIngestReadings(c *gin.Context) {
 	}
 
 	clean, flags, rejected := validate.ValidateReadings(1, raw, machines)
-	upserted, err := s.Store.UpsertReadings(ctx, clean)
+	upserted, err := s.Store.UpsertReadingsWithFlags(ctx, clean, flags)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if err := s.Store.InsertQualityFlags(ctx, flags); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -351,7 +347,7 @@ func (s *Server) handleQuality(c *gin.Context) {
 		Detail    string     `json:"detail"`
 		CreatedAt time.Time  `json:"created_at"`
 	}
-	var flags []flagDTO
+	var flags = make([]flagDTO, 0)
 	for rows.Next() {
 		var f flagDTO
 		if err := rows.Scan(&f.ID, &f.Meter, &f.TS, &f.Kind, &f.Detail, &f.CreatedAt); err != nil {
@@ -393,7 +389,7 @@ func (s *Server) handleQuality(c *gin.Context) {
 		Flagged   int     `json:"flagged"`
 		Score     float64 `json:"score"`
 	}
-	var daily []dayScore
+	var daily = make([]dayScore, 0)
 	var sumScore float64
 	for dRows.Next() {
 		var d dayScore
@@ -433,20 +429,47 @@ func (s *Server) handleCreateRun(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	ctx := c.Request.Context()
+
+	// Serialize calculation runs so concurrent requests cannot fork the hash chain.
+	const runLockKey int64 = 0x65636f6c65646772 // "ecoledgr"
+	lockConn, err := s.Store.Pool.Acquire(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	defer lockConn.Release()
+	if _, err := lockConn.Exec(ctx, `SELECT pg_advisory_lock($1)`, runLockKey); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	defer func() {
+		_, _ = lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, runLockKey)
+	}()
+
 	from, to, err := s.Store.LoadDataRange(ctx)
 	if err != nil && req.From == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no production batches available to calculate"})
 		return
 	}
 	if req.From != "" {
-		if t, err := time.Parse(time.RFC3339, req.From); err == nil {
-			from = t.UTC()
+		t, err := time.Parse(time.RFC3339, req.From)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid from timestamp (RFC3339 required)"})
+			return
 		}
+		from = t.UTC().Truncate(15 * time.Minute)
 	}
 	if req.To != "" {
-		if t, err := time.Parse(time.RFC3339, req.To); err == nil {
-			to = t.UTC()
+		t, err := time.Parse(time.RFC3339, req.To)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid to timestamp (RFC3339 required)"})
+			return
 		}
+		to = t.UTC().Truncate(15 * time.Minute)
+	}
+	if !to.After(from) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "calculation range must have to after from"})
+		return
 	}
 
 	_, machines, err := s.Store.LoadMachines(ctx, 1)
@@ -744,7 +767,7 @@ func (s *Server) handleListBatches(c *gin.Context) {
 		MeasuredShare float64   `json:"measured_share"`
 		AnomalySev    string    `json:"anomaly_severity"`
 	}
-	var out []batchRow
+	var out = make([]batchRow, 0)
 	for rows.Next() {
 		var r batchRow
 		if err := rows.Scan(
@@ -884,10 +907,22 @@ func (s *Server) handleExplainBatch(c *gin.Context) {
 			efInfo = ef
 		}
 	}
-
+	gasEF := 2.00
+	if factors, err := s.Store.LoadEmissionFactors(ctx); err == nil {
+		for _, f := range factors {
+			if f.Resource == "gas" && f.Region == "IN-SOUTH" {
+				gasEF = f.Value
+				break
+			}
+		}
+	}
+	qtyDiv := qty
+	if qtyDiv <= 0 {
+		qtyDiv = 1
+	}
 	formula := fmt.Sprintf(
-		"CO2e = sum(electricity_slice * %.2f kgCO2e/kWh * hourly_mult) + (%.3f m3 gas * 2.00 kgCO2e/m3) = %.3f kgCO2e (%.4f kgCO2e/unit over %.0f units; water %.1f L has no carbon term in v1)",
-		efVal, gM3, co2eKG, co2eKG/qty, qty, wL,
+		"CO2e = sum(electricity_slice * %.2f kgCO2e/kWh * hourly_mult) + (%.3f m3 gas * %.2f kgCO2e/m3) = %.3f kgCO2e (%.4f kgCO2e/unit over %.0f units; water %.1f L has no carbon term in v1)",
+		efVal, gM3, gasEF, co2eKG, co2eKG/qtyDiv, qtyDiv, wL,
 	)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -993,7 +1028,7 @@ func (s *Server) handleTrends(c *gin.Context) {
 		CO2eKG    float64 `json:"co2e_kg"`
 		Units     float64 `json:"units"`
 	}
-	var out []point
+	var out = make([]point, 0)
 	for rows.Next() {
 		var p point
 		if err := rows.Scan(&p.Day, &p.EnergyKWh, &p.WaterL, &p.CO2eKG, &p.Units); err != nil {
@@ -1038,7 +1073,7 @@ func (s *Server) handleProductsCompare(c *gin.Context) {
 		CO2ePerUnit   float64 `json:"co2e_per_unit"`
 		TotalCO2eKG   float64 `json:"total_co2e_kg"`
 	}
-	var out []row
+	var out = make([]row, 0)
 	for rows.Next() {
 		var r row
 		if err := rows.Scan(&r.ProductCode, &r.ProductName, &r.BatchCount, &r.EnergyPerUnit, &r.WaterPerUnit, &r.CO2ePerUnit, &r.TotalCO2eKG); err != nil {
@@ -1081,7 +1116,7 @@ func (s *Server) handleAnomalies(c *gin.Context) {
 		Severity    string                `json:"severity"`
 		Explanation analytics.Explanation `json:"explanation"`
 	}
-	var anoms []anomDTO
+	var anoms = make([]anomDTO, 0)
 	for rows.Next() {
 		var a anomDTO
 		var expBytes []byte
@@ -1114,7 +1149,7 @@ func (s *Server) handleAnomalies(c *gin.Context) {
 		TotalKWh  float64 `json:"total_kwh"`
 		IdleShare float64 `json:"idle_share"`
 	}
-	var idleList []machIdle
+	var idleList = make([]machIdle, 0)
 	for mRows.Next() {
 		var mi machIdle
 		if err := mRows.Scan(&mi.Machine, &mi.IdleKWh, &mi.TotalKWh); err != nil {
@@ -1148,7 +1183,7 @@ func (s *Server) handleRecommendations(c *gin.Context) {
 	}
 	rows, err := s.Store.Pool.Query(ctx, `
 		SELECT r.id, r.batch_id, pb.batch_code, p.code, pb.window_start, pb.window_end,
-		       r.current_start, r.suggested_start, r.energy_kwh, r.saving_co2e_kg, r.saving_low, r.saving_high, r.note
+		       r.current_start, pb.end_ts, r.suggested_start, r.energy_kwh, r.saving_co2e_kg, r.saving_low, r.saving_high, r.note
 		FROM recommendations r
 		JOIN production_batches pb ON pb.id = r.batch_id
 		JOIN products p ON p.id = pb.product_id
@@ -1167,6 +1202,7 @@ func (s *Server) handleRecommendations(c *gin.Context) {
 		WindowStart    *time.Time `json:"window_start"`
 		WindowEnd      *time.Time `json:"window_end"`
 		CurrentStart   time.Time  `json:"current_start"`
+		CurrentEnd     time.Time  `json:"current_end"`
 		SuggestedStart time.Time  `json:"suggested_start"`
 		EnergyKWh      float64    `json:"energy_kwh"`
 		SavingCO2eKG   float64    `json:"saving_co2e_kg"`
@@ -1174,11 +1210,11 @@ func (s *Server) handleRecommendations(c *gin.Context) {
 		SavingHigh     float64    `json:"saving_high"`
 		Note           string     `json:"note"`
 	}
-	var out []recDTO
+	var out = make([]recDTO, 0)
 	for rows.Next() {
 		var r recDTO
 		if err := rows.Scan(&r.ID, &r.BatchID, &r.BatchCode, &r.ProductCode, &r.WindowStart, &r.WindowEnd,
-			&r.CurrentStart, &r.SuggestedStart, &r.EnergyKWh, &r.SavingCO2eKG, &r.SavingLow, &r.SavingHigh, &r.Note); err != nil {
+			&r.CurrentStart, &r.CurrentEnd, &r.SuggestedStart, &r.EnergyKWh, &r.SavingCO2eKG, &r.SavingLow, &r.SavingHigh, &r.Note); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -1211,11 +1247,13 @@ func (s *Server) handleWhatIf(c *gin.Context) {
 
 	var curStart, curEnd time.Time
 	var energyKWh float64
+	var flexible bool
+	var windowStart, windowEnd *time.Time
 	err = s.Store.Pool.QueryRow(ctx, `
-		SELECT pb.start_ts, pb.end_ts, bf.energy_kwh
+		SELECT pb.start_ts, pb.end_ts, bf.energy_kwh, pb.flexible, pb.window_start, pb.window_end
 		FROM batch_footprints bf
 		JOIN production_batches pb ON pb.id = bf.batch_id
-		WHERE bf.run_id = $1 AND pb.id = $2`, runID, req.BatchID).Scan(&curStart, &curEnd, &energyKWh)
+		WHERE bf.run_id = $1 AND pb.id = $2`, runID, req.BatchID).Scan(&curStart, &curEnd, &energyKWh, &flexible, &windowStart, &windowEnd)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "batch not found"})
 		return
@@ -1232,6 +1270,10 @@ func (s *Server) handleWhatIf(c *gin.Context) {
 	}
 
 	dur := curEnd.Sub(curStart)
+	if dur <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "batch has non-positive duration"})
+		return
+	}
 	avgPower := energyKWh / dur.Hours()
 	curCO2 := scheduler.ComputeCO2eForStart(avgPower, dur, curStart, efGrid, mults, 1.0)
 	propCO2 := scheduler.ComputeCO2eForStart(avgPower, dur, proposedStart.UTC(), efGrid, mults, 1.0)
@@ -1241,26 +1283,60 @@ func (s *Server) handleWhatIf(c *gin.Context) {
 		pct = (saving / curCO2) * 100.0
 	}
 
+	proposedUTC := proposedStart.UTC()
+	outsideWindow := false
+	if flexible && windowStart != nil && windowEnd != nil {
+		if proposedUTC.Before(*windowStart) || proposedUTC.Add(dur).After(*windowEnd) {
+			outsideWindow = true
+		}
+	}
+
 	// Check conflict
 	var primaryMach int
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT machine_id FROM batch_machine_usage WHERE batch_id = $1 LIMIT 1`, req.BatchID).Scan(&primaryMach)
-	_, usages, _ := s.Store.LoadBatchesAndUsages(ctx, 1, proposedStart.Add(-24*time.Hour), proposedStart.Add(24*time.Hour))
+	_, usages, _ := s.Store.LoadBatchesAndUsages(ctx, 1, proposedUTC.Add(-24*time.Hour), proposedUTC.Add(dur+24*time.Hour))
 	var bookings []scheduler.Booking
 	for _, u := range usages {
 		bookings = append(bookings, scheduler.Booking{BatchID: u.BatchID, MachineID: u.MachineID, Start: u.Start, End: u.End})
 	}
-	conflict := scheduler.HasConflict(req.BatchID, primaryMach, proposedStart.UTC(), proposedStart.UTC().Add(dur), bookings)
+	conflict := scheduler.HasConflict(req.BatchID, primaryMach, proposedUTC, proposedUTC.Add(dur), bookings)
 
 	c.JSON(http.StatusOK, scheduler.WhatIfResult{
 		BatchID:       req.BatchID,
 		CurrentStart:  curStart.UTC().Format(time.RFC3339),
-		ProposedStart: proposedStart.UTC().Format(time.RFC3339),
+		ProposedStart: proposedUTC.Format(time.RFC3339),
 		CurrentCO2e:   math.Round(curCO2*10000) / 10000,
 		ProposedCO2e:  math.Round(propCO2*10000) / 10000,
 		SavingCO2e:    math.Round(saving*10000) / 10000,
 		SavingPct:     math.Round(pct*10) / 10,
 		Conflict:      conflict,
+		OutsideWindow: outsideWindow,
 	})
+}
+
+func (s *Server) handleProducts(c *gin.Context) {
+	rows, err := s.Store.Pool.Query(c.Request.Context(), `SELECT id, code, COALESCE(name, ''), COALESCE(unit, 'unit') FROM products ORDER BY code`)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	defer rows.Close()
+	type productDTO struct {
+		ID   int    `json:"id"`
+		Code string `json:"code"`
+		Name string `json:"name"`
+		Unit string `json:"unit"`
+	}
+	out := make([]productDTO, 0)
+	for rows.Next() {
+		var p productDTO
+		if err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.Unit); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		out = append(out, p)
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 func (s *Server) handleFactors(c *gin.Context) {
@@ -1347,7 +1423,7 @@ func (s *Server) handleSummaryReportCSV(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var out []report.BatchReportRow
+	var out = make([]report.BatchReportRow, 0)
 	for rows.Next() {
 		var r report.BatchReportRow
 		var startTS, endTS time.Time

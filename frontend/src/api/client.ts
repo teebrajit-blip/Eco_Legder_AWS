@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8080';
+const API_BASE = import.meta.env.VITE_API_URL ?? '';
 
 export class ApiError extends Error {
   status: number;
@@ -212,6 +212,7 @@ export interface RecommendationRow {
   window_start: string;
   window_end: string;
   current_start: string;
+  current_end: string;
   suggested_start: string;
   energy_kwh: number;
   saving_co2e_kg: number;
@@ -229,6 +230,23 @@ export interface WhatIfResponse {
   saving_co2e_kg: number;
   saving_pct: number;
   conflict: boolean;
+  outside_window: boolean;
+}
+
+export interface AdvisorResponse {
+  answer: string;
+  source: string;
+  model?: string;
+  region?: string;
+  notice?: string;
+  run_id?: number;
+}
+
+export interface ProductRow {
+  id: number;
+  code: string;
+  name: string;
+  unit: string;
 }
 
 export const api = {
@@ -297,6 +315,13 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ batch_id, start }),
     }),
+  askAdvisor: (question: string) =>
+    request<AdvisorResponse>('/api/advisor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    }),
+  getProducts: () => request<ProductRow[]>('/api/products'),
   getFactors: () =>
     request<{
       emission_factors: { id: number; resource: string; scope: number; region: string; value: number; unit: string; source: string; version: string }[];

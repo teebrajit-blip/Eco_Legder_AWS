@@ -115,16 +115,20 @@ func ParseBatchesCSV(r io.Reader) ([]validate.RawBatchUsage, error) {
 		}
 		var wsPtr, wePtr *time.Time
 		if idx, ok := colIdx["window_start"]; ok && idx < len(rec) && strings.TrimSpace(rec[idx]) != "" {
-			if t, err := parseTimestamp(strings.TrimSpace(rec[idx])); err == nil {
-				tu := t.UTC()
-				wsPtr = &tu
+			t, err := parseTimestamp(strings.TrimSpace(rec[idx]))
+			if err != nil {
+				return nil, fmt.Errorf("line %d invalid window_start %q: %w", lineNum, strings.TrimSpace(rec[idx]), err)
 			}
+			tu := t.UTC()
+			wsPtr = &tu
 		}
 		if idx, ok := colIdx["window_end"]; ok && idx < len(rec) && strings.TrimSpace(rec[idx]) != "" {
-			if t, err := parseTimestamp(strings.TrimSpace(rec[idx])); err == nil {
-				tu := t.UTC()
-				wePtr = &tu
+			t, err := parseTimestamp(strings.TrimSpace(rec[idx]))
+			if err != nil {
+				return nil, fmt.Errorf("line %d invalid window_end %q: %w", lineNum, strings.TrimSpace(rec[idx]), err)
 			}
+			tu := t.UTC()
+			wePtr = &tu
 		}
 		weight := 1.0
 		if idx, ok := colIdx["weight"]; ok && idx < len(rec) && strings.TrimSpace(rec[idx]) != "" {

@@ -79,7 +79,7 @@ const Shell: React.FC<ShellProps> = ({ user, onLogout }) => {
             <Leaf className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-base font-bold tracking-tight text-slate-900">EcoLedger</div>
+            <div className="text-base font-bold tracking-tight text-slate-900">EcoLedger AWS</div>
             <div className="text-[11px] text-slate-500">Batch Carbon Accounting</div>
           </div>
         </div>
@@ -114,9 +114,14 @@ const Shell: React.FC<ShellProps> = ({ user, onLogout }) => {
             <Play className="h-4 w-4" />
             {runMut.isPending ? 'Calculating...' : 'Run Calculation'}
           </button>
-          {runMut.isSuccess && (
+          {runMut.isSuccess && runMut.data.conservation.passed && (
             <div className="text-center text-[11px] text-emerald-700">
               Run #{runMut.data.run_id} complete ({runMut.data.batches_computed} batches)
+            </div>
+          )}
+          {runMut.isSuccess && !runMut.data.conservation.passed && (
+            <div className="text-center text-[11px] text-rose-600">
+              Run #{runMut.data.run_id} failed conservation (Δ={runMut.data.conservation.max_diff.toExponential(1)}); results were not published
             </div>
           )}
           {runMut.isError && (

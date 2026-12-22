@@ -1,0 +1,10 @@
+.git
+.gitignore
+**/node_modules
+frontend/dist
+frontend/tsconfig.tsbuildinfo
+backend/ecoledger-api
+backend/ecoledger-seed
+data
+*.md
+!README.md

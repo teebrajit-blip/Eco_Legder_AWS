@@ -29,9 +29,18 @@ export const Dashboard: React.FC = () => {
           </p>
         </div>
         {latestRun.data?.exists && (
-          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 shadow-sm">
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
-            <span>Run #{latestRun.data.run_id}</span>
+          <div
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs shadow-sm ${
+              latestRun.data.status === 'failed'
+                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                : 'border-slate-200 bg-white text-slate-600'
+            }`}
+          >
+            <ShieldCheck className={`h-4 w-4 ${latestRun.data.status === 'failed' ? 'text-rose-600' : 'text-emerald-600'}`} />
+            <span>
+              Run #{latestRun.data.run_id}
+              {latestRun.data.status === 'failed' ? ' failed' : ''}
+            </span>
             <span className="font-mono text-slate-400">{latestRun.data.hash?.slice(0, 12)}...</span>
           </div>
         )}

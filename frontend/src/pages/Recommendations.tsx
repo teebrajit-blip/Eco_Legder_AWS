@@ -5,9 +5,10 @@ import { api, RecommendationRow } from '../api/client';
 import { WhatIfPanel } from '../components/WhatIfPanel';
 
 export const Recommendations: React.FC = () => {
-  const { data: recs = [], isLoading } = useQuery({ queryKey: ['recommendations'], queryFn: api.getRecommendations });
+  const { data: recsData, isLoading } = useQuery({ queryKey: ['recommendations'], queryFn: api.getRecommendations });
   const { data: factors } = useQuery({ queryKey: ['factors'], queryFn: api.getFactors });
   const [selected, setSelected] = useState<RecommendationRow | null>(null);
+  const recs = recsData ?? [];
 
   const activeRec = selected || recs[0] || null;
 

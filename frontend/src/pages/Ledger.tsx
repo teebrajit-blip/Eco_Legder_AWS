@@ -9,10 +9,13 @@ export const Ledger: React.FC = () => {
   const [anomalousOnly, setAnomalousOnly] = useState(false);
   const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null);
 
-  const { data: batches = [], isLoading } = useQuery({
+  const { data: batchesData, isLoading } = useQuery({
     queryKey: ['batches', product, anomalousOnly],
     queryFn: () => api.getBatches({ product: product || undefined, anomalous: anomalousOnly || undefined }),
   });
+  const { data: productsData } = useQuery({ queryKey: ['products'], queryFn: api.getProducts });
+  const batches = batchesData ?? [];
+  const products = productsData ?? [];
 
   return (
     <div className="space-y-5">
@@ -29,10 +32,11 @@ export const Ledger: React.FC = () => {
             className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700"
           >
             <option value="">All Products</option>
-            <option value="WIDGET-A">WIDGET-A</option>
-            <option value="WIDGET-B">WIDGET-B</option>
-            <option value="GASKET-C">GASKET-C</option>
-            <option value="HOUSING-D">HOUSING-D</option>
+            {products.map((p) => (
+              <option key={p.code} value={p.code}>
+                {p.code}
+              </option>
+            ))}
           </select>
 
           <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700">
