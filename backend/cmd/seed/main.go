@@ -22,11 +22,11 @@ type MachineSpec struct {
 }
 
 type ProductSpec struct {
-	Code        string
-	LoadFactor  float64 // fraction of rated_kw
-	WaterPerHr  float64 // L/h base
-	GasPerHr    float64 // m3/h base (mostly oven)
-	UnitsPerHr  float64
+	Code       string
+	LoadFactor float64 // fraction of rated_kw
+	WaterPerHr float64 // L/h base
+	GasPerHr   float64 // m3/h base (mostly oven)
+	UnitsPerHr float64
 }
 
 type BatchUsage struct {

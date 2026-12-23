@@ -12,17 +12,17 @@ import (
 const MinBatchesPerProduct = 15
 
 type BatchSample struct {
-	BatchID           int
-	BatchCode         string
-	ProductID         int
-	ProductCode       string
-	Quantity          float64
-	RuntimeHours      float64
-	EnergyKWh         float64
-	WaterL            float64
-	AvgPowerKW        float64
-	IdleShareAround   float64
-	StartHourMult     float64
+	BatchID         int
+	BatchCode       string
+	ProductID       int
+	ProductCode     string
+	Quantity        float64
+	RuntimeHours    float64
+	EnergyKWh       float64
+	WaterL          float64
+	AvgPowerKW      float64
+	IdleShareAround float64
+	StartHourMult   float64
 }
 
 type DeviationFactor struct {
