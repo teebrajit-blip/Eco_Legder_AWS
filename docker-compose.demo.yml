@@ -1,0 +1,57 @@
+# Production-style single-container demo stack.
+# Builds the root Dockerfile (Go API + built React SPA) and pairs it with PostgreSQL 16.
+# Usage:
+#   docker compose -f docker-compose.demo.yml up -d --build
+#   docker compose -f docker-compose.demo.yml down
+#
+# Set APP_PORT to change the host port (default 18080). See docs/DEMO_DEPLOYMENT.md
+# for exposing this stack with a temporary Cloudflare Quick Tunnel.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ecoledger
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ecoledger_dev_password}
+      POSTGRES_DB: ecoledger
+    volumes:
+      - demo_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ecoledger -d ecoledger"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://ecoledger:${POSTGRES_PASSWORD:-ecoledger_dev_password}@postgres:5432/ecoledger?sslmode=disable
+      PORT: "8080"
+      DEFAULT_USER_EMAIL: ${DEFAULT_USER_EMAIL:-demo@ecoledger.local}
+      DEFAULT_USER_PASSWORD: ${DEFAULT_USER_PASSWORD:-ecoledger2026}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # Optional AWS integrations. Unset values disable them cleanly.
+      BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-}
+      BEDROCK_REGION: ${BEDROCK_REGION:-}
+      AUDIT_S3_BUCKET: ${AUDIT_S3_BUCKET:-}
+      AUDIT_S3_PREFIX: ${AUDIT_S3_PREFIX:-}
+      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
+      CLOUDWATCH_METRICS_NAMESPACE: ${CLOUDWATCH_METRICS_NAMESPACE:-}
+    ports:
+      - "${APP_PORT:-18080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  demo_postgres_data:

@@ -2,7 +2,13 @@
 
 EcoLedger AWS is a demo application for factory-level energy, water, and carbon accounting by production batch. It imports batch schedules and 15-minute meter readings, validates and normalizes them, allocates shared consumption, calculates batch footprints, detects statistical outliers, and suggests lower-carbon start times. Results are saved by calculation run and can be inspected through a React dashboard or exported as CSV. An optional **Amazon Bedrock** advisor answers questions about the latest run in natural language.
 
-The app deploys with a minimal AWS stack: **Amazon Bedrock** (AI advisor), **Amazon RDS for PostgreSQL** (database), and **AWS App Runner** (single container serving the API and frontend), with optional low-effort integrations for **Amazon S3** (audit archive), **Amazon SNS** (alerts), and **CloudWatch** custom metrics. See [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) for step-by-step deployment.
+The AWS deployment path uses a minimal stack: **Amazon Bedrock** (AI advisor), **Amazon RDS for PostgreSQL** (database), and **AWS App Runner** (single container serving the API and frontend), with optional low-effort integrations for **Amazon S3** (audit archive), **Amazon SNS** (alerts), and **CloudWatch** custom metrics. See [docs/AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md) for step-by-step deployment.
+
+## Live demo
+
+**Demo URL:** https://arnold-gas-movements-heights.trycloudflare.com — sign in with `demo@ecoledger.local` / `ecoledger2026`.
+
+The demo runs the single production container from the root `Dockerfile` (Go API serving the built React SPA) with PostgreSQL 16, published through a temporary **Cloudflare Quick Tunnel**. It needs no AWS account: the advisor uses its local deterministic summary, and the optional S3/SNS/CloudWatch integrations stay disabled until configured. The demo database is preloaded with the sample upload and a completed calculation run. The Quick Tunnel URL is temporary and changes when `cloudflared` restarts. See [docs/DEMO_DEPLOYMENT.md](docs/DEMO_DEPLOYMENT.md) for setup and limitations.
 
 > **Scope:** This repository is a single-factory demonstration, not a production-ready multi-tenant accounting service. Emission factors and hourly grid multipliers are illustrative. Scheduling is advisory and does not control equipment.
 
@@ -139,7 +145,13 @@ erDiagram
 
 ```text
 .
-├── docker-compose.yml
+├── Dockerfile                   # Single production image: built SPA + Go API
+├── docker-compose.yml           # Dev stack: PostgreSQL, API, Vite dev server
+├── docker-compose.demo.yml      # Single-container demo stack + PostgreSQL
+├── scripts/demo-up.ps1          # Build demo stack and open a Quick Tunnel
+├── docs/
+│   ├── AWS_DEPLOYMENT.md        # Manual App Runner + RDS + Bedrock setup
+│   └── DEMO_DEPLOYMENT.md       # Docker + Cloudflare Quick Tunnel deployment
 ├── data/sample/                 # 144 demo batches, 7,198 meter readings, labels
 ├── backend/
 │   ├── cmd/api/                 # API startup, migrations, default demo user
@@ -187,6 +199,23 @@ docker compose up --build -d
 ```
 
 Then open `http://localhost:5173`; Compose also configures the frontend's API URL using `API_PORT`. Stop the services with `docker compose down`. The named PostgreSQL volume persists between starts.
+
+## Run the production container demo
+
+`docker-compose.demo.yml` builds the root `Dockerfile` so the Go binary serves both the API and the built React SPA from one origin on [http://localhost:18080](http://localhost:18080):
+
+```powershell
+docker compose -f docker-compose.demo.yml up -d --build
+```
+
+To also publish it through a temporary public Cloudflare Quick Tunnel:
+
+```powershell
+.\scripts\demo-up.ps1        # builds/starts stack, prints local + public URL
+.\scripts\demo-up.ps1 -NoTunnel -Port 18081
+```
+
+`docker-compose.demo.yml` defaults to the development demo credentials and leaves all optional AWS integrations disabled. Set `DEFAULT_USER_PASSWORD`, `POSTGRES_PASSWORD`, `BEDROCK_MODEL_ID`, `BEDROCK_REGION`, `AUDIT_S3_BUCKET`, `SNS_TOPIC_ARN`, or `CLOUDWATCH_METRICS_NAMESPACE` to override. See [docs/DEMO_DEPLOYMENT.md](docs/DEMO_DEPLOYMENT.md) for details.
 
 ## CSV input formats
 
